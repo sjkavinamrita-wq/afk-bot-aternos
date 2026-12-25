@@ -1,4 +1,5 @@
 const mineflayer = require('mineflayer');
+const mc = require('minecraft-protocol');
 const { Movements, pathfinder, goals } = require('mineflayer-pathfinder');
 const { GoalBlock } = goals;
 const config = require('./settings.json');
@@ -386,6 +387,8 @@ function createBot() {
         scheduleReconnect();
       }
     }, 60000);
+    // A dropped connection has its own reconnect, so this timer must not outlive it
+    bot.once('end', () => clearTimeout(connectionTimeout));
 
     bot.once('spawn', () => {
   clearTimeout(connectionTimeout);
@@ -434,6 +437,8 @@ const defaultMove = new Movements(bot, mcData);
 initializeModules(bot, mcData, defaultMove);
 setupLeaveRejoin(bot, createBot);
 
+leaveIfPlayersOnline();
+
 setTimeout(() => {
   if (bot && botState.connected) {
     bot.chat('/gamerule sendCommandFeedback false');
@@ -448,6 +453,8 @@ setTimeout(() => {
 }, 3000);
 
 });
+
+    bot.on('playerJoined', leaveIfPlayersOnline);
 
     // Handle disconnection
     bot.on('end', (reason) => {
@@ -486,11 +493,44 @@ setTimeout(() => {
   }
 }
 
-function scheduleReconnect() {
-  if (reconnectTimeout) {
-    clearTimeout(reconnectTimeout);
-  }
+// The bot only keeps the server busy while nobody else is on it
+const EMPTY_CHECK_INTERVAL = 15000;
 
+function connectWhenEmpty() {
+  isReconnecting = true;
+  let answered = false;
+  mc.ping({ host: config.server.ip, port: config.server.port, closeTimeout: 10000 }, (err, res) => {
+    if (answered) return;
+    answered = true;
+
+    let others = 0;
+    if (!err && res.players) {
+      const self = (res.players.sample || []).some(p => p.name === config['bot-account'].username);
+      others = res.players.online - (self ? 1 : 0);
+    }
+
+    if (others > 0) {
+      console.log(`[Bot] ${others} player(s) online, staying out`);
+      reconnectTimeout = setTimeout(connectWhenEmpty, EMPTY_CHECK_INTERVAL);
+      return;
+    }
+
+    isReconnecting = false;
+    createBot();
+  });
+}
+
+function leaveIfPlayersOnline() {
+  if (!bot || !botState.connected) return;
+  const others = Object.keys(bot.players).filter(name => name !== bot.username);
+  if (others.length > 0) {
+    console.log(`[Bot] Leaving, players online: ${others.join(', ')}`);
+    bot.quit();
+  }
+}
+
+function scheduleReconnect() {
+  // Leave a pending reconnect in place; cancelling it here stops retries for good
   if (isReconnecting) {
     return;
   }
@@ -501,10 +541,7 @@ function scheduleReconnect() {
   const delay = getReconnectDelay();
   console.log(`[Bot] Reconnecting in ${delay / 1000}s (attempt #${botState.reconnectAttempts})`);
 
-  reconnectTimeout = setTimeout(() => {
-    isReconnecting = false;
-    createBot();
-  }, delay);
+  reconnectTimeout = setTimeout(connectWhenEmpty, delay);
 }
 
 // ============================================================
@@ -897,5 +934,5 @@ console.log(`Version: ${config.server.version}`);
 console.log(`Auto-Reconnect: ${config.utils['auto-reconnect'] ? 'Enabled' : 'Disabled'}`);
 console.log('='.repeat(50));
 
-createBot();
+connectWhenEmpty();
 
