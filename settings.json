@@ -12,9 +12,9 @@
   },
   "position": {
     "enabled": true,
-    "x": 0,
-    "y": 100,
-    "z": 0
+    "x": 225,
+    "y": 129,
+    "z": 278
   },
   "utils": {
     "auto-auth": {
