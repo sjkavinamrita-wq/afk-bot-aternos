@@ -508,8 +508,11 @@ function connectWhenEmpty() {
 
     let others = 0;
     if (!err && res.players) {
-      const self = (res.players.sample || []).some(p => p.name === config['bot-account'].username);
-      others = res.players.online - (self ? 1 : 0);
+      const sample = res.players.sample || [];
+      const named = sample.filter(p => p.name !== config['bot-account'].username).length;
+      const self = named < sample.length;
+      // The count can lag behind the name list, so believe whichever shows more players
+      others = Math.max(named, res.players.online - (self ? 1 : 0));
     }
 
     if (others > 0) {
