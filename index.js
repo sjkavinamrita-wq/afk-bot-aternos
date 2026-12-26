@@ -441,6 +441,16 @@ setupLeaveRejoin(bot, createBot);
 
 leaveIfPlayersOnline();
 
+// Needs OP; without it the server refuses and the bot stays where it logged in
+if (config.position.enabled) {
+  setTimeout(() => {
+    if (bot && botState.connected) {
+      const { x, y, z } = config.position;
+      bot.chat(`/tp ${x} ${y} ${z}`);
+    }
+  }, 1000);
+}
+
 setTimeout(() => {
   if (bot && botState.connected) {
     bot.chat('/gamerule sendCommandFeedback false');
