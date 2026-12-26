@@ -363,6 +363,7 @@ function createBot() {
     bot = null;
   }
 
+  lastProgress = Date.now();
   console.log(`[Bot] Creating bot instance...`);
   console.log(`[Bot] Connecting to ${config.server.ip}:${config.server.port}`);
 
@@ -379,6 +380,7 @@ function createBot() {
     });
 
     bot.loadPlugin(pathfinder);
+    bot._client.on('packet', () => { lastProgress = Date.now(); });
 
     // Connection timeout - if no spawn in 60s, reconnect
     const connectionTimeout = setTimeout(() => {
@@ -502,6 +504,7 @@ function connectWhenEmpty() {
   mc.ping({ host: config.server.ip, port: config.server.port, closeTimeout: 10000 }, (err, res) => {
     if (answered) return;
     answered = true;
+    lastProgress = Date.now();
 
     let others = 0;
     if (!err && res.players) {
@@ -543,6 +546,71 @@ function scheduleReconnect() {
 
   reconnectTimeout = setTimeout(connectWhenEmpty, delay);
 }
+
+// ============================================================
+// WATCHDOG - a lost connection does not always raise a disconnect
+// ============================================================
+const WATCHDOG_INTERVAL = 30000;
+const SILENCE_LIMIT = 90000; // connected, but the server sends nothing
+const STALL_LIMIT = 180000; // disconnected, and no retry is making progress
+const MISSING_LIMIT = 3; // checks in a row where the server does not list the bot
+
+let lastProgress = Date.now();
+let missingChecks = 0;
+
+function forceReconnect(why) {
+  console.log(`[Watchdog] ${why}, reconnecting`);
+  clearTimeout(reconnectTimeout);
+  clearAllIntervals();
+  if (bot) {
+    bot.removeAllListeners();
+    bot.on('error', () => {}); // late errors from the dead connection
+    try {
+      bot.end();
+      if (bot._client.socket) bot._client.socket.destroy();
+    } catch (e) {
+      console.log('[Watchdog] Error ending bot:', e.message);
+    }
+    bot = null;
+  }
+  botState.connected = false;
+  isReconnecting = false;
+  lastProgress = Date.now();
+  missingChecks = 0;
+  scheduleReconnect();
+}
+
+function watchdog() {
+  const quiet = Date.now() - lastProgress;
+  if (quiet > (botState.connected ? SILENCE_LIMIT : STALL_LIMIT)) {
+    forceReconnect(`Nothing from the server for ${Math.round(quiet / 1000)}s`);
+    return;
+  }
+
+  if (!botState.connected) {
+    missingChecks = 0;
+    return;
+  }
+
+  // Ask the server who is online, independently of the bot's own connection
+  const checked = bot;
+  mc.ping({ host: config.server.ip, port: config.server.port, closeTimeout: 10000 }, (err, res) => {
+    if (bot !== checked || !botState.connected) return;
+    if (err || !res.players) return;
+
+    // The name list can be partial, so only trust it when it covers everyone online
+    const sample = res.players.sample || [];
+    const missing = sample.length === res.players.online &&
+      !sample.some(p => p.name === checked.username);
+
+    missingChecks = missing ? missingChecks + 1 : 0;
+    if (missingChecks >= MISSING_LIMIT) {
+      forceReconnect('Server does not list the bot as online');
+    }
+  });
+}
+
+setInterval(watchdog, WATCHDOG_INTERVAL);
 
 // ============================================================
 // MODULE INITIALIZATION
